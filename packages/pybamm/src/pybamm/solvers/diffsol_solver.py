@@ -288,8 +288,9 @@ class DiffsolSolver(pybamm.BaseSolver):
         try:
             base_set_up_return = super().set_up(model, inputs, t_eval, ics_only)
         except NotImplementedError as error:
-            # The lowering's advice to use a CasADi model needs a solver that takes one
-            raise NotImplementedError(
+            # The lowering's advice to use a CasADi model needs a solver that takes one.
+            # The class is kept, so a Rust core refusal can still be caught as one.
+            raise type(error)(
                 f"{error} DiffsolSolver solves Rust models only, so use "
                 "pybamm.IDAKLUSolver for this model."
             ) from error
@@ -298,22 +299,29 @@ class DiffsolSolver(pybamm.BaseSolver):
 
     def _prepare_integrator(self, model, compiled):
         """Prepare the diffsol integrator over the model's ``CompiledModel``."""
-        from pybamm.rust import PreparedSolver
+        from pybamm.rust import InvalidInputError, PreparedSolver
 
+        try:
+            rtol = float(self.rtol)
+        except (TypeError, ValueError) as error:
+            raise pybamm.SolverError(
+                f"rtol must be a number, got {self.rtol!r}"
+            ) from error
+        atol = self._check_atol_type(getattr(model, "atol", self.atol), model)
+        options = self._integrator_options()
         try:
             prepared_solver = PreparedSolver(
                 compiled,
-                float(self.rtol),
-                self._check_atol_type(getattr(model, "atol", self.atol), model),
+                rtol,
+                atol,
                 self._sens_atol_factor,
-                self._integrator_options(),
+                options,
                 # Outputs-only solves store no state trajectory to Hermite between.
                 self._hermite_interpolation and not self.output_variables,
                 sensitivity_error_control=self._options["sensitivity_error_control"],
             )
-        except ValueError as error:
-            # The binding rejects an invalid tolerance or option, or an event reading
-            # y_dot, with ValueError
+        except InvalidInputError as error:
+            # An invalid tolerance or option, or an event reading y_dot
             raise pybamm.SolverError(str(error)) from error
         self._rust_model = compiled
         self._prepared_solver = prepared_solver
@@ -419,6 +427,8 @@ class DiffsolSolver(pybamm.BaseSolver):
 
         ``t_stop`` entries not also in ``t_eval`` are integrated through.
         """
+        from pybamm.rust import IntegrationError, InvalidInputError
+
         y0_np = _as_flat_float64(y0)
         y0_sens = None
         if model.calculate_sensitivities and y0S is not None:
@@ -435,15 +445,16 @@ class DiffsolSolver(pybamm.BaseSolver):
                 y0_sens=y0_sens,
                 **self._payload_flags(model),
             )
-        except RuntimeError as error:
-            # Integration failures cross the FFI boundary as RuntimeError
+        except IntegrationError as error:
             return error
-        except ValueError as error:
+        except InvalidInputError as error:
             # An invalid request, such as sensitivities the model was compiled without
             raise pybamm.SolverError(str(error)) from error
 
     def _solve_batch(self, model, t_eval, t_stop, inputs_list, y0S_list):
         """Integrate every input set concurrently; failed sets return their error."""
+        from pybamm.rust import IntegrationError, InvalidInputError
+
         y0 = np.vstack([_as_flat_float64(y0) for y0 in model.y0_list])
         inputs = np.vstack([flatten_inputs(d) for d in inputs_list])
         y0_sens = None
@@ -461,7 +472,8 @@ class DiffsolSolver(pybamm.BaseSolver):
                 y0_sens=y0_sens,
                 **self._payload_flags(model),
             )
-        except ValueError as error:
+        except (IntegrationError, InvalidInputError) as error:
+            # A failed set comes back in the list; these stop the batch before any set runs
             raise pybamm.SolverError(str(error)) from error
 
     @staticmethod

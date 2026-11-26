@@ -4,7 +4,6 @@
 use std::sync::Arc;
 
 use numpy::{PyArray1, PyArrayMethods, PyReadonlyArray1, PyReadwriteArray1};
-use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use pyo3::sync::PyOnceLock;
 use pyo3::types::{PyCapsule, PyDict};
@@ -16,7 +15,7 @@ use pybamm_core::{
 };
 
 use crate::compiled_function::CompiledFunction;
-use crate::errors::core_err_to_py;
+use crate::errors::{BindingResult, InvalidInputError};
 use crate::evaluator_capsule::evaluator_capsule;
 use crate::expr::{Expr, ExprGraph};
 use crate::function_metadata::FunctionMetadata;
@@ -47,7 +46,7 @@ fn csr_indices(values: &[i64], name: &str) -> PyResult<Vec<usize>> {
         .iter()
         .map(|&x| usize::try_from(x))
         .collect::<Result<_, _>>()
-        .map_err(|_| PyValueError::new_err(format!("{name} entries must be non-negative")))
+        .map_err(|_| InvalidInputError::new_err(format!("{name} entries must be non-negative")))
 }
 
 /// Borrow `array` for writing, refusing one that is read-only or overlaps another argument.
@@ -57,7 +56,7 @@ fn writeable<'py>(
     array: &Bound<'py, PyArray1<f64>>,
 ) -> PyResult<PyReadwriteArray1<'py, f64>> {
     array.try_readwrite().map_err(|err| {
-        PyValueError::new_err(format!(
+        InvalidInputError::new_err(format!(
             "{method}: {name} must be a writeable array that shares no memory with the \
              inputs ({err})"
         ))
@@ -72,7 +71,7 @@ fn algebraic_block(
     match root {
         Some(root) => Ok(Some((root, variable_indices))),
         None if variable_indices.is_empty() => Ok(None),
-        None => Err(PyValueError::new_err(
+        None => Err(InvalidInputError::new_err(
             "algebraic_variable_indices need an algebraic_expr to index",
         )),
     }
@@ -151,7 +150,7 @@ impl CompiledModel {
             if let Some(got) = got
                 && got != expected
             {
-                return Err(PyValueError::new_err(format!(
+                return Err(InvalidInputError::new_err(format!(
                     "CompiledModel.{method}: expected {name} of length {expected}, got {got}"
                 )));
             }
@@ -230,12 +229,12 @@ impl CompiledModel {
         n_inputs: Option<usize>,
         n_nodes: Option<usize>,
         sens_param_indices: Vec<usize>,
-    ) -> PyResult<Self> {
+    ) -> BindingResult<Self> {
         let sens_param_indices = sens_param_indices
             .into_iter()
             .map(|index| {
                 u32::try_from(index).map(ParamIdx::new).map_err(|_| {
-                    PyValueError::new_err(format!(
+                    InvalidInputError::new_err(format!(
                         "sensitivity index {index} names no input parameter"
                     ))
                 })
@@ -243,19 +242,18 @@ impl CompiledModel {
             .collect::<PyResult<Vec<ParamIdx>>>()?;
         // Infer n_states from indptr length
         if mass_indptr.is_empty() {
-            return Err(PyValueError::new_err(
-                "mass_indptr must have at least 1 element",
-            ));
+            return Err(
+                InvalidInputError::new_err("mass_indptr must have at least 1 element").into(),
+            );
         }
         let n = mass_indptr.len() - 1;
 
         let indptr = csr_indices(mass_indptr, "mass_indptr")?;
         let indices = csr_indices(mass_indices, "mass_indices")?;
-        let mass = CsrData::try_new(indptr, indices, mass_data, Shape::matrix(n, n))
-            .map_err(core_err_to_py)?;
+        let mass = CsrData::try_new(indptr, indices, mass_data, Shape::matrix(n, n))?;
 
         let g = graph.try_borrow(py).map_err(|_| {
-            PyValueError::new_err("CompiledModel.build_from_parts: graph borrow conflict")
+            InvalidInputError::new_err("CompiledModel.build_from_parts: graph borrow conflict")
         })?;
         let n_nodes = n_nodes.unwrap_or_else(|| g.arena().len());
         let arena = g.arena_at(n_nodes)?;
@@ -265,10 +263,11 @@ impl CompiledModel {
             .chain(upsampling_root)
             .chain(algebraic.as_ref().map(|&(root, _)| root));
         if let Some(root) = roots.find(|root| root.index() >= n_nodes) {
-            return Err(PyValueError::new_err(format!(
+            return Err(InvalidInputError::new_err(format!(
                 "CompiledModel: root {} is not among the {n_nodes} nodes it was compiled from",
                 root.raw()
-            )));
+            ))
+            .into());
         }
         // `CompiledModel::new` refuses a width below the inputs `arena` registers, and it and
         // `set_observables` validate every root they lower.
@@ -289,17 +288,14 @@ impl CompiledModel {
             n,
             input_width,
             options,
-        )
-        .map_err(core_err_to_py)?;
+        )?;
         let families = [
             (ObservableKind::Outputs, output_roots.as_slice()),
             (ObservableKind::Events, event_roots.as_slice()),
             (ObservableKind::Upsampling, upsampling_root.as_slice()),
         ];
         for (kind, roots) in families {
-            compiled
-                .set_observables(kind, &arena, roots)
-                .map_err(core_err_to_py)?;
+            compiled.set_observables(kind, &arena, roots)?;
         }
         drop(arena);
         drop(g);
@@ -360,10 +356,10 @@ impl CompiledModel {
         algebraic_variable_indices: Vec<usize>,
         event_exprs: Vec<PyRef<'_, Expr>>,
         upsampling_expr: Option<&Expr>,
-    ) -> PyResult<Self> {
-        let mass_data: Vec<f64> = mass_data.as_slice()?.to_vec();
-        let mass_indptr = mass_indptr.as_slice()?;
-        let mass_indices = mass_indices.as_slice()?;
+    ) -> BindingResult<Self> {
+        let mass_data: Vec<f64> = mass_data.as_slice().map_err(PyErr::from)?.to_vec();
+        let mass_indptr = mass_indptr.as_slice().map_err(PyErr::from)?;
+        let mass_indices = mass_indices.as_slice().map_err(PyErr::from)?;
 
         let rhs_root = expr.node_id_in(&graph)?;
         let output_roots: Vec<NodeId> = output_exprs
@@ -418,10 +414,10 @@ impl CompiledModel {
         n_inputs: usize,
         n_nodes: usize,
         sens_param_indices: Vec<usize>,
-    ) -> PyResult<Self> {
+    ) -> BindingResult<Self> {
         let (rhs_root, output_roots, event_roots, upsampling_root, algebraic_root) = {
             let g = graph.try_borrow(py).map_err(|_| {
-                PyValueError::new_err("CompiledModel._rebuild: graph borrow conflict")
+                InvalidInputError::new_err("CompiledModel._rebuild: graph borrow conflict")
             })?;
             let checked = |roots: Vec<u32>| -> PyResult<Vec<NodeId>> {
                 roots.into_iter().map(|raw| g.checked_root(raw)).collect()
@@ -643,7 +639,7 @@ impl CompiledModel {
         let output_slice = output.as_slice_mut()?;
 
         if output_slice.len() < self.compiled.n_states() {
-            return Err(PyValueError::new_err(format!(
+            return Err(InvalidInputError::new_err(format!(
                 "output array too small: need {} elements, got {}",
                 self.compiled.n_states(),
                 output_slice.len()
@@ -761,7 +757,7 @@ impl CompiledModel {
 
         let nnz = self.compiled.nnz();
         if jac_slice.len() < nnz {
-            return Err(PyValueError::new_err(format!(
+            return Err(InvalidInputError::new_err(format!(
                 "jac_data buffer too small: need {nnz} elements, got {}",
                 jac_slice.len()
             )));
