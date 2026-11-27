@@ -321,7 +321,7 @@ class DiffsolSolver(pybamm.BaseSolver):
                 sensitivity_error_control=self._options["sensitivity_error_control"],
             )
         except InvalidInputError as error:
-            # An invalid tolerance or option, or an event reading y_dot
+            # An invalid tolerance or option
             raise pybamm.SolverError(str(error)) from error
         self._rust_model = compiled
         self._prepared_solver = prepared_solver
