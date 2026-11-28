@@ -133,7 +133,7 @@ impl CompiledModel {
         result
     }
 
-    /// Reject `y`, `yp` or packed `inputs` of another length, which would panic in evaluation.
+    /// Reject `y`, `yp` or packed `inputs` of another length than the model takes.
     fn check_eval_args(
         &self,
         method: &str,
@@ -650,6 +650,8 @@ impl CompiledModel {
             )));
         }
 
+        // A longer buffer is allowed; the model writes its first n_states entries.
+        let output_slice = &mut output_slice[..self.compiled.n_states()];
         self.with_scratch(|compiled, ws| {
             compiled.eval_residual(ws, t, y_slice, yp_slice, inputs_slice, output_slice);
         });
@@ -765,6 +767,7 @@ impl CompiledModel {
             )));
         }
 
+        let jac_slice = &mut jac_slice[..nnz];
         self.with_scratch(|compiled, ws| {
             compiled.assemble_jacobian_csc_into(ws, t, y_slice, inputs_slice, cj, jac_slice);
         });
