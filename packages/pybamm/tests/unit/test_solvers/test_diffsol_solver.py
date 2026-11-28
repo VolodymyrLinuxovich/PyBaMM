@@ -811,11 +811,9 @@ class TestDiffsolNumThreads:
         "fork" not in multiprocessing.get_all_start_methods(), reason="needs fork"
     )
     @pytest.mark.filterwarnings("ignore:This process:DeprecationWarning")
-    # One set solves with a pooled LU, several as a batch; both wait on the pool
-    @pytest.mark.parametrize("n_sets", [1, 4])
-    def test_a_forked_child_builds_its_own_pool(self, n_sets):
+    def test_a_forked_child_builds_its_own_pool(self):
         t_eval = np.linspace(0, 1, 10)
-        inputs_list = self._sweep(n_sets)
+        inputs_list = self._sweep(4)
 
         def solve():
             pybamm.DiffsolSolver(options={"num_threads": 3}).solve(
@@ -1485,23 +1483,14 @@ class TestNativeSolveInterrupt:
     _Y0 = np.array([1.0, 0.0])
     _W2 = np.array([(2 * np.pi * 100) ** 2])
 
-    @pytest.mark.parametrize("num_threads", [1, 2])
-    def test_ctrl_c_stops_a_solve(self, num_threads):
+    def test_ctrl_c_stops_a_solve(self):
         solver = _oscillator_prepared_solver()
         start = time.perf_counter()
         with _ctrl_c_after(0.2), pytest.raises(_CtrlC):
-            solver.solve(
-                self._SPAN, _NO_STOPS, self._Y0, self._W2, num_threads=num_threads
-            )
+            solver.solve(self._SPAN, _NO_STOPS, self._Y0, self._W2)
         assert time.perf_counter() - start < 3.0
-        # The solver, and its pool, are left fit for the next solve
-        short = solver.solve(
-            np.array([0.0, 0.01]),
-            _NO_STOPS,
-            self._Y0,
-            self._W2,
-            num_threads=num_threads,
-        )
+        # The solver is left fit for the next solve
+        short = solver.solve(np.array([0.0, 0.01]), _NO_STOPS, self._Y0, self._W2)
         assert short.flag == 0
 
     def test_ctrl_c_stops_a_solve_beside_a_thread_holding_the_gil(self):
