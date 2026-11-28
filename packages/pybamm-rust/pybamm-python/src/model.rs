@@ -9,10 +9,10 @@ use pyo3::prelude::*;
 use pyo3::sync::PyOnceLock;
 use pyo3::types::{PyCapsule, PyDict};
 
+use pybamm_core::ffi::FfiEvaluator;
 use pybamm_core::model as core_model;
 use pybamm_core::{
-    CompiledExpr, CsrData, DagRef, ModelEvaluator, NodeId, ObservableKind, PackedWidth, ParamIdx,
-    Shape,
+    CompiledExpr, CsrData, DagRef, NodeId, ObservableKind, PackedWidth, ParamIdx, Shape,
 };
 
 use crate::compiled_function::CompiledFunction;
@@ -828,9 +828,6 @@ impl CompiledModel {
     ///
     /// It comes in a `pybamm.rust.evaluator` capsule, which a solver claims and then owns.
     fn evaluator<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyCapsule>> {
-        evaluator_capsule(
-            py,
-            ModelEvaluator::from_compiled(Arc::clone(&self.compiled)),
-        )
+        evaluator_capsule(py, FfiEvaluator::new(Arc::clone(&self.compiled)))
     }
 }
