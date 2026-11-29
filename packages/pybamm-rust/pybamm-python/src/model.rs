@@ -251,8 +251,8 @@ impl CompiledModel {
             ))
             .into());
         }
-        // `CompiledModel::new` refuses a width below the inputs `arena` registers, and it and
-        // `set_observables` validate every root they lower.
+        // `CompiledModel::new` refuses a width below the inputs `arena` registers, and
+        // validates every root it lowers.
         let input_width = n_inputs.map_or_else(|| g.params().packed_width(), PackedWidth::new);
 
         let compiled = py.detach(|| -> Result<_, CoreError> {
@@ -264,23 +264,17 @@ impl CompiledModel {
                         variable_indices,
                     }
                 }),
+                outputs: &output_roots,
+                events: &event_roots,
+                upsampling: upsampling_root,
             };
-            let mut compiled = core_model::CompiledModel::new(
+            core_model::CompiledModel::new(
                 DagRef::new(&arena, rhs_root),
                 mass,
                 n,
                 input_width,
                 options,
-            )?;
-            let families = [
-                (ObservableKind::Outputs, output_roots.as_slice()),
-                (ObservableKind::Events, event_roots.as_slice()),
-                (ObservableKind::Upsampling, upsampling_root.as_slice()),
-            ];
-            for (kind, roots) in families {
-                compiled.set_observables(kind, &arena, roots)?;
-            }
-            Ok(compiled)
+            )
         })?;
         drop(arena);
         drop(g);
